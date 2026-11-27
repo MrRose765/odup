@@ -33,6 +33,18 @@ ODOO_COMMAND_CONTEXT = {
     "ignore_unknown_options": True,
 }
 
+DebugOption = typer.Option(
+    False,
+    "--debug",
+    help="Run odoo-bin with debugpy and wait for debugger attach on localhost:5678.",
+)
+ExtraModulesOption = typer.Option(
+    None,
+    "--extra-modules",
+    envvar="ODUP_EXTRA_MODULES",
+    help="Extra addons directory to append to addons-path. Repeatable.",
+)
+
 
 class LevelColorFormatter(logging.Formatter):
     RESET = "\033[0m"
@@ -119,36 +131,6 @@ def clean(
     _run_workflow(clean_workflow, all_dbs=all_dbs)
 
 
-@env_app.command("add")
-def env_add(
-    version: str = typer.Argument(
-        ..., help="Odoo version to add (e.g. 17.0, saas-16.3, master)."
-    ),
-) -> None:
-    """Add a new Odoo version: create worktrees for odoo and enterprise, set up venv, and install dependencies."""
-    _run_workflow(env_add_workflow, version=version)
-
-
-@env_app.command("rem")
-def env_rem(
-    version: str = typer.Argument(
-        ..., help="Odoo version to remove (e.g. 17.0, saas-16.3)."
-    ),
-    force: bool = typer.Option(
-        False,
-        "--force",
-        help="Force removal even if the worktree has uncommitted changes.",
-    ),
-    venv_only: bool = typer.Option(
-        False,
-        "--venv-only",
-        help="Only delete the .venv folder, leaving the worktrees intact.",
-    ),
-) -> None:
-    """Remove an Odoo version: delete worktrees for odoo, enterprise, and industry."""
-    _run_workflow(env_rem_workflow, version=version, force=force, venv_only=venv_only)
-
-
 @app.command(context_settings=ODOO_COMMAND_CONTEXT)
 def createdb(
     ctx: typer.Context,
@@ -167,17 +149,8 @@ def createdb(
         "--init",
         help="Comma-separated list of modules to install.",
     ),
-    debug: bool = typer.Option(
-        False,
-        "--debug",
-        help="Run odoo-bin with debugpy and wait for debugger attach on localhost:5678.",
-    ),
-    extra_modules: list[Path] | None = typer.Option(
-        None,
-        "--extra-modules",
-        envvar="ODUP_EXTRA_MODULES",
-        help="Extra addons directory to append to addons-path. Repeatable.",
-    ),
+    debug: bool = DebugOption,
+    extra_modules: list[Path] | None = ExtraModulesOption,
 ) -> None:
     """Create a fresh Odoo database for the requested version."""
     _run_workflow(
@@ -201,17 +174,8 @@ def upgrade(
         "--tests",
         help="Run upgrade check tests (upgrade.test_check) after upgrade.",
     ),
-    debug: bool = typer.Option(
-        False,
-        "--debug",
-        help="Run odoo-bin with debugpy and wait for debugger attach on localhost:5678.",
-    ),
-    extra_modules: list[Path] | None = typer.Option(
-        None,
-        "--extra-modules",
-        envvar="ODUP_EXTRA_MODULES",
-        help="Extra addons directory to append to addons-path. Repeatable.",
-    ),
+    debug: bool = DebugOption,
+    extra_modules: list[Path] | None = ExtraModulesOption,
 ) -> None:
     """Clone and upgrade a database on a target Odoo version."""
     _run_workflow(
@@ -253,17 +217,8 @@ def populate(
         "--jobs",
         help="Number of parallel workers (int or 'auto').",
     ),
-    debug: bool = typer.Option(
-        False,
-        "--debug",
-        help="Run odoo-bin with debugpy and wait for debugger attach on localhost:5678.",
-    ),
-    extra_modules: list[Path] | None = typer.Option(
-        None,
-        "--extra-modules",
-        envvar="ODUP_EXTRA_MODULES",
-        help="Extra addons directory to append to addons-path. Repeatable.",
-    ),
+    debug: bool = DebugOption,
+    extra_modules: list[Path] | None = ExtraModulesOption,
 ) -> None:
     """Populate an existing Odoo database using a blueprint (20.0+ only)."""
     _run_workflow(
@@ -289,17 +244,8 @@ def start(
         "--shell",
         help="Start the database in Odoo shell mode.",
     ),
-    debug: bool = typer.Option(
-        False,
-        "--debug",
-        help="Run odoo-bin with debugpy and wait for debugger attach on localhost:5678.",
-    ),
-    extra_modules: list[Path] | None = typer.Option(
-        None,
-        "--extra-modules",
-        envvar="ODUP_EXTRA_MODULES",
-        help="Extra addons directory to append to addons-path. Repeatable.",
-    ),
+    debug: bool = DebugOption,
+    extra_modules: list[Path] | None = ExtraModulesOption,
 ) -> None:
     """Start an existing Odoo database using its inferred version."""
     _run_workflow(
@@ -340,6 +286,36 @@ def env_pull(
         verbosity=verbosity,
         upgrade_only=upgrade_only,
     )
+
+
+@env_app.command("add")
+def env_add(
+    version: str = typer.Argument(
+        ..., help="Odoo version to add (e.g. 17.0, saas-16.3, master)."
+    ),
+) -> None:
+    """Add a new Odoo version: create worktrees for odoo and enterprise, set up venv, and install dependencies."""
+    _run_workflow(env_add_workflow, version=version)
+
+
+@env_app.command("rem")
+def env_rem(
+    version: str = typer.Argument(
+        ..., help="Odoo version to remove (e.g. 17.0, saas-16.3)."
+    ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        help="Force removal even if the worktree has uncommitted changes.",
+    ),
+    venv_only: bool = typer.Option(
+        False,
+        "--venv-only",
+        help="Only delete the .venv folder, leaving the worktrees intact.",
+    ),
+) -> None:
+    """Remove an Odoo version: delete worktrees for odoo, enterprise, and industry."""
+    _run_workflow(env_rem_workflow, version=version, force=force, venv_only=venv_only)
 
 
 def main() -> None:

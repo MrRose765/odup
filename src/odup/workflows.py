@@ -34,6 +34,10 @@ logger = logging.getLogger(__name__)
 _UPGRADED_DB_RE = re.compile(r"^odup_.+_(master|\d+\.\d+|saas-\d+\.\d+)$")
 _ALL_ODUP_DB_RE = re.compile(r"^odup_")
 
+_UPGRADE_PATH = (
+    f"{SRC_ROOT / 'upgrade-util' / 'src'},{SRC_ROOT / 'upgrade' / 'migrations'}"
+)
+
 
 @dataclass
 class WorkflowOutcome:
@@ -41,23 +45,21 @@ class WorkflowOutcome:
     error_message: str | None = None
 
 
-_UPGRADE_PATH = (
-    f"{SRC_ROOT / 'upgrade-util' / 'src'},{SRC_ROOT / 'upgrade' / 'migrations'}"
-)
+@dataclass(frozen=True)
+class OdooEnv:
+    venv: Path
+    bin: Path
+    addons_path: str | None
 
 
-def _log_environment_context(
-    venv_path: Path, odoo_bin: Path, addons_path: str | None
-) -> None:
-    logger.debug("Using odoo-bin: %s", odoo_bin)
-    logger.debug("Using virtual environment: %s", venv_path)
-    if addons_path:
-        logger.debug("Using addons path: %s", addons_path)
+def _fail(exit_code, message):
+    return WorkflowOutcome(
+        exit_code=exit_code,
+        error_message=f"{message} (exit code: {exit_code})",
+    )
 
 
-def _extend_addons_path(
-    addons_path: str | None, extra_modules: list[Path] | None
-) -> str | None:
+def _extend_addons_path(addons_path, extra_modules):
     if not extra_modules:
         return addons_path
     extras = []
@@ -68,6 +70,18 @@ def _extend_addons_path(
     combined = [addons_path] if addons_path else []
     combined.extend(extras)
     return ",".join(combined)
+
+
+def _prepare_env(version, extra_modules=None, add_industry=True):
+    venv_path, odoo_bin, addons_path = find_odoo_environment(
+        version, add_industry=add_industry
+    )
+    addons_path = _extend_addons_path(addons_path, extra_modules)
+    logger.debug("Using odoo-bin: %s", odoo_bin)
+    logger.debug("Using virtual environment: %s", venv_path)
+    if addons_path:
+        logger.debug("Using addons path: %s", addons_path)
+    return OdooEnv(venv=venv_path, bin=odoo_bin, addons_path=addons_path)
 
 
 def createdb_workflow(
@@ -84,32 +98,25 @@ def createdb_workflow(
     drop_if_exists(db_name)
     normalized_version = normalize_version(version or "master")
     logger.debug("Normalized Odoo version: %s", normalized_version)
-    venv_path, odoo_bin, addons_path = find_odoo_environment(normalized_version)
-    addons_path = _extend_addons_path(addons_path, extra_modules)
-    _log_environment_context(venv_path, odoo_bin, addons_path)
+    env = _prepare_env(normalized_version, extra_modules)
 
     args = ["-d", db_name]
     if init:
         args.extend(["-i", init])
         logger.info("Installing modules: %s", init)
-    args.extend(["--stop-after-init"])
+    args.append("--stop-after-init")
     if extra_args:
         args.extend(extra_args)
 
-    exit_code = run_odoo_command(venv_path, odoo_bin, args, addons_path, debug=debug)
+    exit_code = run_odoo_command(env.venv, env.bin, args, env.addons_path, debug=debug)
     if exit_code != 0:
-        return WorkflowOutcome(
-            exit_code=exit_code,
-            error_message=f"Failed to create Odoo database '{db_name}' (exit code: {exit_code})",
-        )
+        return _fail(exit_code, f"Failed to create Odoo database '{db_name}'")
 
     logger.info("Successfully created Odoo database '%s'", db_name)
     return WorkflowOutcome()
 
 
-def _run_prepare_tests(db_name: str, debug: bool) -> int:
-    source_version = infer_version(db_name)
-    venv_path, odoo_bin, addons_path = find_odoo_environment(source_version)
+def _run_prepare_tests(env, db_name, debug):
     args = [
         "-d",
         db_name,
@@ -121,7 +128,39 @@ def _run_prepare_tests(db_name: str, debug: bool) -> int:
         "--stop-after-init",
     ]
     logger.info("Running upgrade prepare tests: %s", PREPARE_TESTS_TAG)
-    return run_odoo_command(venv_path, odoo_bin, args, addons_path, debug=debug)
+    return run_odoo_command(env.venv, env.bin, args, env.addons_path, debug=debug)
+
+
+def _run_upgrade_step(env, db_name, extra_args, debug):
+    args = [
+        "-d",
+        db_name,
+        "--upgrade-path",
+        _UPGRADE_PATH,
+        "-u",
+        "all",
+        "--stop-after-init",
+    ]
+    if extra_args:
+        args.extend(extra_args)
+    return run_odoo_command(env.venv, env.bin, args, env.addons_path, debug=debug)
+
+
+def _run_check_tests(env, db_name, extra_args, debug):
+    args = [
+        "-d",
+        db_name,
+        "--upgrade-path",
+        _UPGRADE_PATH,
+        "--test-enable",
+        "--test-tags",
+        CHECK_TESTS_TAG,
+        "--stop",
+    ]
+    if extra_args:
+        args.extend(extra_args)
+    logger.info("Running upgrade check tests: %s", CHECK_TESTS_TAG)
+    return run_odoo_command(env.venv, env.bin, args, env.addons_path, debug=debug)
 
 
 def upgrade_workflow(
@@ -151,66 +190,41 @@ def upgrade_workflow(
     clone_database_from_template(upgraded_db_name, db_name)
 
     for step_version in chain:
-        venv_path, odoo_bin, addons_path = find_odoo_environment(
-            step_version, add_industry=False
-        )
-        addons_path = _extend_addons_path(addons_path, extra_modules)
-        _log_environment_context(venv_path, odoo_bin, addons_path)
+        env = _prepare_env(step_version, extra_modules, add_industry=False)
 
         if tests:
-            prepare_exit_code = _run_prepare_tests(upgraded_db_name, debug)
-            if prepare_exit_code != 0:
-                return WorkflowOutcome(
-                    exit_code=prepare_exit_code,
-                    error_message=f"Upgrade prepare tests failed before {step_version} upgrade (exit code: {prepare_exit_code})",
+            code = _run_prepare_tests(env, upgraded_db_name, debug)
+            if code != 0:
+                return _fail(
+                    code, f"Upgrade prepare tests failed before {step_version} upgrade"
                 )
 
         logger.info("Upgrading %s to %s...", upgraded_db_name, step_version)
-        args = [
-            "-d",
-            upgraded_db_name,
-            "--upgrade-path",
-            _UPGRADE_PATH,
-            "-u",
-            "all",
-            "--stop-after-init",
-        ]
-        if extra_args:
-            args.extend(extra_args)
-        exit_code = run_odoo_command(
-            venv_path, odoo_bin, args, addons_path, debug=debug
-        )
-        if exit_code != 0:
-            return WorkflowOutcome(
-                exit_code=exit_code,
-                error_message=f"Failed to upgrade to {step_version} (exit code: {exit_code})",
-            )
+        code = _run_upgrade_step(env, upgraded_db_name, extra_args, debug)
+        if code != 0:
+            return _fail(code, f"Failed to upgrade to {step_version}")
 
         if tests:
-            check_args = [
-                "-d",
-                upgraded_db_name,
-                "--upgrade-path",
-                _UPGRADE_PATH,
-                "--test-enable",
-                "--test-tags",
-                CHECK_TESTS_TAG,
-                "--stop",
-            ]
-            if extra_args:
-                check_args.extend(extra_args)
-            logger.info("Running upgrade check tests: %s", CHECK_TESTS_TAG)
-            check_exit_code = run_odoo_command(
-                venv_path, odoo_bin, check_args, addons_path, debug=debug
-            )
-            if check_exit_code != 0:
-                return WorkflowOutcome(
-                    exit_code=check_exit_code,
-                    error_message=f"Upgrade check failed after {step_version} upgrade (exit code: {check_exit_code})",
-                )
+            code = _run_check_tests(env, upgraded_db_name, extra_args, debug)
+            if code != 0:
+                return _fail(code, f"Upgrade check failed after {step_version} upgrade")
 
     logger.info("Successfully upgraded database '%s'", upgraded_db_name)
     return WorkflowOutcome()
+
+
+def _resolve_populate_modules(db_name, blueprint):
+    modules = []
+    if not is_module_installed(db_name, "populate"):
+        modules.append("populate")
+
+    if "." in blueprint:
+        blueprint_module = blueprint.split(".", 1)[0]
+        if blueprint_module != "populate" and not is_module_installed(
+            db_name, blueprint_module
+        ):
+            modules.append(blueprint_module)
+    return modules
 
 
 def populate_workflow(
@@ -232,25 +246,11 @@ def populate_workflow(
             f"Database '{db_name}' is on {version}."
         )
 
-    venv_path, odoo_bin, addons_path = find_odoo_environment(version)
     benchmarks_path = SRC_ROOT / "upgrade" / "benchmarks"
-    addons_path = _extend_addons_path(
-        addons_path, [benchmarks_path, *(extra_modules or [])]
-    )
-    _log_environment_context(venv_path, odoo_bin, addons_path)
-
+    env = _prepare_env(version, [benchmarks_path, *(extra_modules or [])])
     quiet = not verbose
 
-    modules_to_install = []
-    if not is_module_installed(db_name, "populate"):
-        modules_to_install.append("populate")
-
-    if "." in blueprint:
-        blueprint_module = blueprint.split(".", 1)[0]
-        if blueprint_module != "populate" and not is_module_installed(
-            db_name, blueprint_module
-        ):
-            modules_to_install.append(blueprint_module)
+    modules_to_install = _resolve_populate_modules(db_name, blueprint)
 
     populated_db = f"{db_name}_populated"
     logger.info("Cloning '%s' -> '%s'", db_name, populated_db)
@@ -263,9 +263,9 @@ def populate_workflow(
             ", ".join(modules_to_install),
             populated_db,
         )
-        install_code = run_odoo_command(
-            venv_path,
-            odoo_bin,
+        code = run_odoo_command(
+            env.venv,
+            env.bin,
             [
                 "-d",
                 populated_db,
@@ -273,30 +273,26 @@ def populate_workflow(
                 ",".join(modules_to_install),
                 "--stop-after-init",
             ],
-            addons_path,
+            env.addons_path,
             quiet=quiet,
         )
-        if install_code != 0:
-            return WorkflowOutcome(
-                exit_code=install_code,
-                error_message=f"Failed to install {modules_to_install} on '{populated_db}' (exit code: {install_code})",
+        if code != 0:
+            return _fail(
+                code, f"Failed to install {modules_to_install} on '{populated_db}'"
             )
 
     logger.info(
         "Reloading 'populate' on '%s' to pick up blueprint changes", populated_db
     )
-    upgrade_code = run_odoo_command(
-        venv_path,
-        odoo_bin,
+    code = run_odoo_command(
+        env.venv,
+        env.bin,
         ["-d", populated_db, "-u", "populate", "--stop-after-init"],
-        addons_path,
+        env.addons_path,
         quiet=quiet,
     )
-    if upgrade_code != 0:
-        return WorkflowOutcome(
-            exit_code=upgrade_code,
-            error_message=f"Failed to upgrade 'populate' on '{populated_db}' (exit code: {upgrade_code})",
-        )
+    if code != 0:
+        return _fail(code, f"Failed to upgrade 'populate' on '{populated_db}'")
 
     logger.info(
         "Populating '%s' with blueprint '%s' (scale=%s)",
@@ -320,12 +316,9 @@ def populate_workflow(
     if extra_args:
         args.extend(extra_args)
 
-    exit_code = run_odoo_command(venv_path, odoo_bin, args, addons_path, debug=debug)
-    if exit_code != 0:
-        return WorkflowOutcome(
-            exit_code=exit_code,
-            error_message=f"Populate failed on '{populated_db}' (exit code: {exit_code})",
-        )
+    code = run_odoo_command(env.venv, env.bin, args, env.addons_path, debug=debug)
+    if code != 0:
+        return _fail(code, f"Populate failed on '{populated_db}'")
     return WorkflowOutcome()
 
 
@@ -339,16 +332,13 @@ def start_workflow(
     logger.info("Starting Odoo database '%s'", db_name)
 
     version = infer_version(db_name)
-    venv_path, odoo_bin, addons_path = find_odoo_environment(version)
-    addons_path = _extend_addons_path(addons_path, extra_modules)
-
     logger.info("Inferred Odoo version: %s", version)
-    _log_environment_context(venv_path, odoo_bin, addons_path)
+    env = _prepare_env(version, extra_modules)
 
     args = ["shell", "-d", db_name] if shell else ["-d", db_name]
     if extra_args:
         args.extend(extra_args)
-    exit_code = run_odoo_command(venv_path, odoo_bin, args, addons_path, debug=debug)
+    exit_code = run_odoo_command(env.venv, env.bin, args, env.addons_path, debug=debug)
     return WorkflowOutcome(exit_code=exit_code)
 
 
