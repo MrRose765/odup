@@ -275,6 +275,7 @@ def populate(
         seed=seed,
         jobs=jobs,
         debug=debug,
+        verbose=ctx.obj.get("verbosity", 0) > 0,
         extra_modules=extra_modules,
     )
 

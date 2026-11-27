@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 from .error import OdooCommandError, OdupError
@@ -18,6 +19,7 @@ def run_odoo_command(
     args: list[str],
     addons_path: str | None = None,
     debug: bool = False,
+    quiet: bool = False,
 ) -> int:
     python_exe = venv_path / "bin" / "python"
     cmd = [str(python_exe)]
@@ -32,10 +34,26 @@ def run_odoo_command(
         cmd.extend(["--addons-path=" + addons_path])
 
     cmd.extend(args)
-    logger.info("Running odoo-bin")
+    if not quiet:
+        logger.info("Running odoo-bin")
     logger.debug("Command: %s", shlex.join(cmd))
 
+    # `-v` bumps the root logger to DEBUG; in that case always stream live
+    # so users can watch Odoo's own output.
+    capture = quiet and not logger.isEnabledFor(logging.DEBUG)
     try:
+        if capture:
+            result = subprocess.run(
+                cmd,
+                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            if result.returncode != 0 and result.stdout:
+                sys.stderr.write(result.stdout)
+                sys.stderr.flush()
+            return result.returncode
         result = subprocess.run(cmd, check=False)
         return result.returncode
     except OSError as exc:

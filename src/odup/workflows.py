@@ -220,6 +220,7 @@ def populate_workflow(
     seed: int | None,
     jobs: str,
     debug: bool,
+    verbose: bool = False,
     extra_args: list[str] | None = None,
     extra_modules: list[Path] | None = None,
 ) -> WorkflowOutcome:
@@ -238,58 +239,75 @@ def populate_workflow(
     )
     _log_environment_context(venv_path, odoo_bin, addons_path)
 
+    quiet = not verbose
+
     modules_to_install = []
     if not is_module_installed(db_name, "populate"):
         modules_to_install.append("populate")
 
-    upgrade_populate = False
     if "." in blueprint:
         blueprint_module = blueprint.split(".", 1)[0]
         if blueprint_module != "populate" and not is_module_installed(
             db_name, blueprint_module
         ):
             modules_to_install.append(blueprint_module)
-            # Blueprints from other modules are picked up by re-running the
-            # `populate` module's loading, so upgrade it after the install.
-            upgrade_populate = "populate" not in modules_to_install
+
+    populated_db = f"{db_name}_populated"
+    logger.info("Cloning '%s' -> '%s'", db_name, populated_db)
+    drop_if_exists(populated_db)
+    clone_database_from_template(populated_db, db_name)
 
     if modules_to_install:
         logger.info(
-            "Installing module(s) %s on '%s'", ", ".join(modules_to_install), db_name
+            "Installing module(s) %s on '%s'",
+            ", ".join(modules_to_install),
+            populated_db,
         )
         install_code = run_odoo_command(
             venv_path,
             odoo_bin,
-            ["-d", db_name, "-i", ",".join(modules_to_install), "--stop-after-init"],
+            [
+                "-d",
+                populated_db,
+                "-i",
+                ",".join(modules_to_install),
+                "--stop-after-init",
+            ],
             addons_path,
+            quiet=quiet,
         )
         if install_code != 0:
             return WorkflowOutcome(
                 exit_code=install_code,
-                error_message=f"Failed to install {modules_to_install} on '{db_name}' (exit code: {install_code})",
-            )
-
-    if upgrade_populate:
-        logger.info("Upgrading 'populate' on '%s' to load new blueprints", db_name)
-        upgrade_code = run_odoo_command(
-            venv_path,
-            odoo_bin,
-            ["-d", db_name, "-u", "populate", "--stop-after-init"],
-            addons_path,
-        )
-        if upgrade_code != 0:
-            return WorkflowOutcome(
-                exit_code=upgrade_code,
-                error_message=f"Failed to upgrade 'populate' on '{db_name}' (exit code: {upgrade_code})",
+                error_message=f"Failed to install {modules_to_install} on '{populated_db}' (exit code: {install_code})",
             )
 
     logger.info(
-        "Populating '%s' with blueprint '%s' (scale=%s)", db_name, blueprint, scale
+        "Reloading 'populate' on '%s' to pick up blueprint changes", populated_db
+    )
+    upgrade_code = run_odoo_command(
+        venv_path,
+        odoo_bin,
+        ["-d", populated_db, "-u", "populate", "--stop-after-init"],
+        addons_path,
+        quiet=quiet,
+    )
+    if upgrade_code != 0:
+        return WorkflowOutcome(
+            exit_code=upgrade_code,
+            error_message=f"Failed to upgrade 'populate' on '{populated_db}' (exit code: {upgrade_code})",
+        )
+
+    logger.info(
+        "Populating '%s' with blueprint '%s' (scale=%s)",
+        populated_db,
+        blueprint,
+        scale,
     )
     args = [
         "populate",
         "-d",
-        db_name,
+        populated_db,
         "-b",
         blueprint,
         "--scale",
@@ -306,7 +324,7 @@ def populate_workflow(
     if exit_code != 0:
         return WorkflowOutcome(
             exit_code=exit_code,
-            error_message=f"Populate failed on '{db_name}' (exit code: {exit_code})",
+            error_message=f"Populate failed on '{populated_db}' (exit code: {exit_code})",
         )
     return WorkflowOutcome()
 
