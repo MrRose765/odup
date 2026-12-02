@@ -10,6 +10,7 @@ from .database import (
     drop_if_exists,
     is_module_installed,
     list_databases,
+    try_enable_fk_bypass,
 )
 from .environment import (
     add_version_environment,
@@ -21,6 +22,7 @@ from .sources import pull_existing_sources
 from .utils import run_odoo_command, SRC_ROOT
 from .versioning import (
     build_upgrade_chain,
+    get_major_number,
     infer_version,
     normalize_version,
     parse_version,
@@ -319,6 +321,59 @@ def populate_workflow(
     code = run_odoo_command(env.venv, env.bin, args, env.addons_path, debug=debug)
     if code != 0:
         return _fail(code, f"Populate failed on '{populated_db}'")
+    return WorkflowOutcome()
+
+
+def duplicate_workflow(
+    db_name: str,
+    models: str,
+    factors: str,
+    sep: str | None,
+    debug: bool,
+    extra_args: list[str] | None = None,
+    extra_modules: list[Path] | None = None,
+) -> WorkflowOutcome:
+    version = infer_version(db_name)
+    major = get_major_number(version)
+    if major < 18:
+        raise OdupError(
+            f"`odup duplicate` requires an Odoo database on 18.0 or later. "
+            f"Database '{db_name}' is on {version}."
+        )
+    cli_name = "duplicate" if major >= 20 else "populate"
+
+    env = _prepare_env(version, extra_modules or [])
+
+    duplicated_db = f"{db_name}_duplicated"
+    logger.info("Cloning '%s' -> '%s'", db_name, duplicated_db)
+    drop_if_exists(duplicated_db)
+    clone_database_from_template(duplicated_db, db_name)
+    try_enable_fk_bypass(duplicated_db)
+
+    args = [
+        cli_name,
+        "-d",
+        duplicated_db,
+        "--models",
+        models,
+        "--factors",
+        factors,
+    ]
+    if sep is not None:
+        args.extend(["--sep", sep])
+    if extra_args:
+        args.extend(extra_args)
+
+    logger.info(
+        "Duplicating on '%s' via `odoo-bin %s` (models=%s, factors=%s)",
+        duplicated_db,
+        cli_name,
+        models,
+        factors,
+    )
+    code = run_odoo_command(env.venv, env.bin, args, env.addons_path, debug=debug)
+    if code != 0:
+        return _fail(code, f"Duplicate failed on '{duplicated_db}'")
     return WorkflowOutcome()
 
 

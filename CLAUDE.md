@@ -181,6 +181,30 @@ Benchmark module convention (consumed by the `/populate-bench` skill):
   names, so encode as `20_1` in the folder and `20.1.1.0.0` in the manifest).
 - Full blueprint xmlid passed to `-b` is `<module_name>.main`.
 
+### Duplicate
+
+`odup duplicate <db> --models … --factors … [--sep …]` clones `<db>` to
+`<db>_duplicated` and invokes the Odoo CLI that copies existing records by the
+given factor. Dispatches by source version: `odoo-bin duplicate` on 20.0+,
+`odoo-bin populate` on 18.0-19.x (same flags). Raises below 18.0. Extra args
+after `--` are forwarded verbatim.
+
+To make duplicate run at full speed, create a PostgreSQL superuser named
+`odoo_super` with password `odoo_super`:
+
+```sql
+CREATE ROLE odoo_super WITH LOGIN SUPERUSER PASSWORD 'odoo_super';
+-- or, if the role already exists:
+ALTER ROLE odoo_super WITH LOGIN SUPERUSER PASSWORD 'odoo_super';
+```
+
+When present, odup sets `session_replication_role = 'replica'` as the cloned
+database's default before invoking odoo-bin, disabling FK triggers for the
+whole session. Without it, odup logs a warning with the command above and
+duplicate still works but is substantially slower. Even with the fast path
+enabled, odoo-bin still logs an `InsufficientPrivilege` warning from its own
+`SET` attempt — ignore it; FKs are already off at the session default.
+
 
 ## File Structure
 

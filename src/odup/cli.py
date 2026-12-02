@@ -11,6 +11,7 @@ from .error import OdupError
 from .workflows import (
     clean_workflow,
     createdb_workflow,
+    duplicate_workflow,
     env_add_workflow,
     env_pull_workflow,
     env_rem_workflow,
@@ -231,6 +232,43 @@ def populate(
         jobs=jobs,
         debug=debug,
         verbose=ctx.obj.get("verbosity", 0) > 0,
+        extra_modules=extra_modules,
+    )
+
+
+@app.command(context_settings=ODOO_COMMAND_CONTEXT)
+def duplicate(
+    ctx: typer.Context,
+    db_name: str = typer.Argument(
+        ..., help="Odoo database to duplicate records in (must be 18.0+)."
+    ),
+    models: str = typer.Option(
+        ...,
+        "--models",
+        help="Comma-separated list of models to duplicate.",
+    ),
+    factors: str = typer.Option(
+        ...,
+        "--factors",
+        help="Comma-separated duplication factors (last value reused for missing).",
+    ),
+    sep: str | None = typer.Option(
+        None,
+        "--sep",
+        help="Separator used to generate record names.",
+    ),
+    debug: bool = DebugOption,
+    extra_modules: list[Path] | None = ExtraModulesOption,
+) -> None:
+    """Duplicate existing records in an Odoo database (18.0+; uses `odoo-bin duplicate` on 20.0+, `odoo-bin populate` on 18.0-19.x)."""
+    _run_workflow(
+        duplicate_workflow,
+        extra_args=list(ctx.args),
+        db_name=db_name,
+        models=models,
+        factors=factors,
+        sep=sep,
+        debug=debug,
         extra_modules=extra_modules,
     )
 
