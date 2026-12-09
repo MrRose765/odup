@@ -9,6 +9,7 @@ from odup.error import VersionDetectionError
 from odup.versioning import _read_master_version_number
 from odup.versioning import build_upgrade_chain
 from odup.versioning import normalize_version
+from odup.versioning import parse_version
 from odup.versioning import read_min_python_version
 
 
@@ -125,3 +126,20 @@ class TestParseVersion:
         with patch("odup.versioning._read_master_version_number", return_value=(17, 0)):
             with pytest.raises(VersionDetectionError):
                 normalize_version("unknown")
+
+    @pytest.mark.parametrize(
+        ("lower", "higher"),
+        [
+            ("13.0", "saas-20.1"),
+            ("16.0", "saas-16.3"),
+            ("saas-16.3", "17.0"),
+            ("saas-16.1", "saas-16.3"),
+        ],
+    )
+    def test_parse_version_orders_saas_folder_names(
+        self, lower: str, higher: str
+    ) -> None:
+        assert parse_version(lower) < parse_version(higher)
+
+    def test_parse_version_saas_dash_equals_tilde(self) -> None:
+        assert parse_version("saas-20.1") == parse_version("saas~20.1")

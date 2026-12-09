@@ -82,6 +82,9 @@ def parse_version(s: str) -> tuple[str, ...]:
     if "master" in (s or "").lower():
         major, _ = _read_master_version_number()
         s = f"{major}.0"
+    # Folder names use "saas-X.Y": the "-" would otherwise become a leading
+    # "*final-" token that sorts before every number (saas-20.1 < 13.0).
+    s = (s or "").replace("saas-", "saas~")
     parts: list[str] = []
     for part in __parse_version_parts((s or "0.1").lower()):
         if part.startswith("*"):
