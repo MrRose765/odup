@@ -191,11 +191,16 @@ def upgrade_workflow(
     drop_if_exists(upgraded_db_name)
     clone_database_from_template(upgraded_db_name, db_name)
 
+    current_version = source_version
     for step_version in chain:
         env = _prepare_env(step_version, extra_modules, add_industry=False)
 
         if tests:
-            code = _run_prepare_tests(env, upgraded_db_name, debug)
+            # Prepare tests must run on the code matching the DB's current schema.
+            prepare_env = _prepare_env(
+                current_version, extra_modules, add_industry=False
+            )
+            code = _run_prepare_tests(prepare_env, upgraded_db_name, debug)
             if code != 0:
                 return _fail(
                     code, f"Upgrade prepare tests failed before {step_version} upgrade"
@@ -210,6 +215,8 @@ def upgrade_workflow(
             code = _run_check_tests(env, upgraded_db_name, extra_args, debug)
             if code != 0:
                 return _fail(code, f"Upgrade check failed after {step_version} upgrade")
+
+        current_version = step_version
 
     logger.info("Successfully upgraded database '%s'", upgraded_db_name)
     return WorkflowOutcome()
